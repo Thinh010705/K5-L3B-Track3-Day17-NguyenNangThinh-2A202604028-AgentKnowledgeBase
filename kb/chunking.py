@@ -45,8 +45,63 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
         most ~max_chars, each piece keeping the same breadcrumb.
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
-    # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    chunks: list[dict] = []
+    path: list[tuple[int, str]] = []
+    body: list[str] = []
+    in_code = False
+
+    def flush() -> None:
+        content = "\n".join(body).strip()
+        if not content:
+            return
+        breadcrumb = " > ".join([page["title"]] + [name for _, name in path])
+        # Keep fenced blocks intact even when a paragraph exceeds the target size.
+        pieces: list[str] = []
+        current: list[str] = []
+        current_size = 0
+        block: list[str] = []
+        fenced = False
+        blocks: list[str] = []
+        for line in content.splitlines():
+            if line.startswith("```"):
+                fenced = not fenced
+            if not line.strip() and not fenced:
+                if block:
+                    blocks.append("\n".join(block).strip())
+                    block = []
+            else:
+                block.append(line)
+        if block:
+            blocks.append("\n".join(block).strip())
+        for part in blocks:
+            added = len(part) + (2 if current else 0)
+            if current and current_size + added > max_chars:
+                pieces.append("\n\n".join(current))
+                current, current_size = [], 0
+            current.append(part)
+            current_size += len(part) + (2 if len(current) > 1 else 0)
+        if current:
+            pieces.append("\n\n".join(current))
+        for piece in pieces:
+            chunks.append(_chunk(page, len(chunks), breadcrumb, breadcrumb + "\n\n" + piece))
+
+    for line in page["markdown"].splitlines():
+        if line.startswith("```"):
+            in_code = not in_code
+        heading = None if in_code else _HEADING.match(line)
+        if heading:
+            flush()
+            body = []
+            level, name = len(heading[1]), heading[2].strip()
+            if level == 1:
+                path = []
+            else:
+                path = [(n, text) for n, text in path if n < level]
+                path.append((level, name))
+        else:
+            body.append(line)
+    flush()
+    return chunks
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:

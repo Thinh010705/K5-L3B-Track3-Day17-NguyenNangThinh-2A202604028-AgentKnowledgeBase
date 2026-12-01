@@ -127,7 +127,11 @@ def _load_cache() -> dict[str, dict]:
 
 
 def _cache_key(model: str, system: str, prompt: str, max_tokens: int) -> str:
-    raw = json.dumps([model, system, prompt, max_tokens], ensure_ascii=False)
+    # Include the provider and output mode so a response cached before a model setting
+    # changes cannot silently replace a fresh response (including an empty one).
+    output_mode = "no-reasoning" if model == "gpt-6-luna" else "default"
+    raw = json.dumps([config.LLM_PROVIDER, os.getenv("OPENAI_BASE_URL", ""), model,
+                      output_mode, system, prompt, max_tokens], ensure_ascii=False)
     return hashlib.md5(raw.encode()).hexdigest()
 
 
@@ -171,10 +175,17 @@ def _bedrock(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str
 def _openai(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str, int, int]:
     from openai import OpenAI
 
-    client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None)
+    base_url = os.getenv("OPENAI_BASE_URL") or None
+    gemini = bool(base_url and "generativelanguage.googleapis.com" in base_url)
+    api_key = os.getenv("GEMINI_API_KEY") if gemini else os.getenv("OPENAI_API_KEY")
+    if gemini and not api_key:
+        raise RuntimeError("GEMINI_API_KEY is missing from .env")
+    client = OpenAI(base_url=base_url, api_key=api_key)
     resp = client.chat.completions.create(
-        # Newer OpenAI models take max_completion_tokens and reject a custom temperature.
-        model=model, max_completion_tokens=max_tokens,
+        # Google's compatibility endpoint uses max_tokens; newer OpenAI models use
+        # max_completion_tokens. Neither needs a custom temperature for this lab.
+        model=model, **({"max_tokens": max_tokens} if gemini else {"max_completion_tokens": max_tokens}),
+        **({"reasoning_effort": "none"} if model == "gpt-6-luna" else {}),
         messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
     u = resp.usage
     return resp.choices[0].message.content or "", u.prompt_tokens, u.completion_tokens
